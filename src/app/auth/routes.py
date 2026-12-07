@@ -159,7 +159,11 @@ class AuthController(Controller):
         settings: NamedDependency[Settings],
     ) -> Response[MessageResponse]:
         session_store = request.app.stores.get("sessions")
-        await sessions.logout_session(session_store, raw_token=request.auth)
+        await sessions.logout_session(
+            session_store,
+            raw_token=request.auth,
+            user_id=request.user.id,
+        )
         return Response(
             content=MessageResponse(detail="Logged out."),
             status_code=HTTP_200_OK,

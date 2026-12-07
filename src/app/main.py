@@ -25,6 +25,7 @@ from app.auth.routes import (
 from app.config import Settings
 from app.errors import build_problem_details_plugin
 from app.items.routes import ItemController
+from app.logging import RequestLoggingMiddleware, configure_logging
 
 
 async def _add_security_headers(message: Message, scope: Scope) -> None:
@@ -60,6 +61,7 @@ def _create_valkey_client(url: str) -> Redis:
 def create_app(settings: Settings | None = None) -> Litestar:
     """Create the configured Litestar application using native batteries."""
     active_settings = settings or Settings()
+    configure_logging()
     db_config = SQLAlchemyAsyncConfig(
         connection_string=active_settings.database_url,
         before_send_handler="autocommit",
@@ -95,7 +97,7 @@ def create_app(settings: Settings | None = None) -> Litestar:
         exclude=["^/api/v1/health$", "^/schema"],
     )
 
-    return Litestar(
+    litestar_app = Litestar(
         route_handlers=[health, AuthController, AdminController, ItemController],
         lifespan=[app_lifespan],
         csrf_config=csrf_config,
@@ -109,7 +111,11 @@ def create_app(settings: Settings | None = None) -> Litestar:
             SQLAlchemyPlugin(config=db_config),
             build_problem_details_plugin(),
         ],
+        debug=False,
+        logging_config=None,
     )
+    litestar_app.asgi_handler = RequestLoggingMiddleware(litestar_app.asgi_handler)
+    return litestar_app
 
 
 app = create_app()

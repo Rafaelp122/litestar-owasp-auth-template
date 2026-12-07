@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from typing import TYPE_CHECKING
@@ -15,9 +16,13 @@ from app.auth.models import User
 from app.errors import AuthError, RateLimitError
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from litestar.stores.base import Store
     from redis.asyncio import Redis
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger("app.auth.sessions")
 
 _INCR_WITH_EXPIRE_LUA = """
 local current = redis.call('INCR', KEYS[1])
@@ -61,6 +66,16 @@ async def check_rate_limit(
         window_seconds=window_seconds,
     )
     if not decision.allowed:
+        logger.warning(
+            "auth.rate_limited",
+            extra={
+                "event": "auth.rate_limited",
+                "rate_limit_key": key,
+                "count": count,
+                "limit": limit,
+                "retry_after": decision.retry_after,
+            },
+        )
         msg = (
             f"Rate limit exceeded for key '{key}': count={count}, "
             f"limit={limit}, retry_after={decision.retry_after}s."
@@ -132,10 +147,21 @@ async def authenticate_session(
     return user
 
 
-async def logout_session(session_store: Store, *, raw_token: str | None) -> None:
+async def logout_session(
+    session_store: Store,
+    *,
+    raw_token: str | None,
+    user_id: UUID | None = None,
+    emit_log: bool = True,
+) -> None:
     """Revoke the current session from Valkey."""
     if raw_token:
         await session_store.delete(hash_session_token(raw_token))
+        if emit_log:
+            extra: dict[str, object] = {"event": "auth.logout"}
+            if user_id is not None:
+                extra["user_id"] = str(user_id)
+            logger.info("auth.logout", extra=extra)
 
 
 async def logout_all_sessions(
@@ -150,3 +176,7 @@ async def logout_all_sessions(
     await db.flush()
     if raw_token:
         await session_store.delete(hash_session_token(raw_token))
+    logger.info(
+        "auth.logout_all",
+        extra={"event": "auth.logout_all", "user_id": str(user.id)},
+    )

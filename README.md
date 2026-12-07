@@ -30,7 +30,15 @@ Em vez de espalhar autenticação por dezenas de arquivos com `RepositoryPort`, 
 | **CSRF & Security Headers** | `CSRFConfig` (double-submit cookie) ativo para rotas mutáveis autenticadas por cookie; headers `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` e `Cache-Control: no-store` em `/api/v1/auth/*` | [`src/app/main.py`](src/app/main.py) |
 | **Brute-Force & Rate Limiting (API4)** | Contadores atômicos em script Lua no Valkey por IP (`/register` e `/login`), por `(IP + hash do e-mail)` no `/login` e por `(user_id + IP)` no `/password` retornando `429` + `Retry-After`; lockout temporário após 5 falhas; `trust_proxy_headers` opt-in | [`src/app/auth/sessions.py`](src/app/auth/sessions.py), [`src/app/auth/service.py`](src/app/auth/service.py), [`src/app/auth/routes.py`](src/app/auth/routes.py) |
 | **Autorização BOLA/IDOR (API1) & BFLA (API5)** | Guard `require_admin` em `/api/v1/admin/users`, isolamento estrito por `owner_id` no slice de exemplo `items/` e paginação limitada (`limit` `1..100`, `offset >= 0`) em listagens | [`src/app/auth/guards.py`](src/app/auth/guards.py), [`src/app/items/service.py`](src/app/items/service.py), [`src/app/items/routes.py`](src/app/items/routes.py) |
-| **Error Handling & Fail-Fast Config** | Erros internos contextuais (*valor ofensivo + formato esperado*) traduzidos para **RFC 7807** (`application/problem+json`) sem vazar detalhes internos; `SECRET_KEY >= 32 bytes` e `COOKIE_SECURE=True` obrigatórios fora de `development` | [`src/app/errors.py`](src/app/errors.py), [`src/app/config.py`](src/app/config.py) |
+| **Logs Estruturados & Sanitização de Erros** | Logs JSON em linha única (`JsonFormatter`) com `X-Request-ID` (`ContextVar`), redação automática de segredos (`password`, `token`, `secret`, `cookie`, `authorization`, `csrf`, `session_id`), registro interno de `internal_message`/tracebacks e respostas RFC 7807 (`application/problem+json`) sanitizadas para erros de domínio, validação (`ValidationException`), `HTTPException` e `500` | [`src/app/logging.py`](src/app/logging.py), [`src/app/errors.py`](src/app/errors.py), [`src/app/main.py`](src/app/main.py) |
+| **Fail-Fast Config** | `SECRET_KEY >= 32 bytes` e `COOKIE_SECURE=True` obrigatórios fora de `development` | [`src/app/config.py`](src/app/config.py) |
+
+---
+
+## Documentação dos Módulos
+
+- [`docs/auth.md`](docs/auth.md) — Responsabilidades dos arquivos (`models.py`, `domain.py`, `guards.py`, `sessions.py`, `service.py`, `routes.py`), endpoints, controles OWASP, eventos de log e sanitização de erros.
+- [`docs/items.md`](docs/items.md) — Estrutura do slice de referência (`models.py`, `service.py`, `routes.py`), isolamento Anti-IDOR por `owner_id`, paginação limitada e eventos/erros.
 
 ---
 
@@ -44,8 +52,9 @@ Em vez de espalhar autenticação por dezenas de arquivos com `RepositoryPort`, 
 ├── alembic/                         # Migrações de schema (users + items)
 ├── src/app/
 │   ├── config.py                    # Settings fail-fast fora de development
-│   ├── errors.py                    # Hierarquia DomainError -> RFC 7807 Problem Details
-│   ├── main.py                      # App Litestar, plugins, lifespan, headers de segurança
+│   ├── errors.py                    # Hierarquia DomainError + handlers sanitizados -> RFC 7807
+│   ├── logging.py                   # JsonFormatter, redação de segredos e RequestLoggingMiddleware
+│   ├── main.py                      # App Litestar (debug=False), plugins, lifespan, headers
 │   ├── auth/
 │   │   ├── models.py                # Role (StrEnum) e User (UUIDv7AuditBase)
 │   │   ├── domain.py                # Regras puras, bounds, SHA-256, decisões rate-limit/lockout
@@ -57,11 +66,15 @@ Em vez de espalhar autenticação por dezenas de arquivos com `RepositoryPort`, 
 │       ├── models.py
 │       ├── service.py
 │       └── routes.py
+├── docs/
+│   ├── auth.md                      # Documentação do módulo auth
+│   └── items.md                     # Documentação do módulo items
 └── tests/
     ├── conftest.py                  # Fixtures contra Postgres 17 e Valkey 8 reais
     ├── test_auth_domain.py          # Testes unitários puros (zero mocks)
     ├── test_auth_owasp.py           # Testes de integração de todos os controles OWASP
-    └── test_authz_idor.py           # Testes de integração BOLA/IDOR e BFLA + paginação
+    ├── test_authz_idor.py           # Testes de integração BOLA/IDOR e BFLA + paginação
+    └── test_logging_and_errors.py   # Testes de JSON logging, redação, X-Request-ID e sanitização
 ```
 
 ---

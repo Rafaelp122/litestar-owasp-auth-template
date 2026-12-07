@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from litestar import Request
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig
 
     from app.config import Settings
+
+logger = logging.getLogger("app.auth.guards")
 
 
 class SessionAuthenticationMiddleware(AbstractAuthenticationMiddleware):
@@ -72,9 +75,21 @@ async def require_admin(
 ) -> None:
     """Guard enforcing ADMIN role (OWASP API5 BFLA protection)."""
     if "user" not in connection.scope:
+        logger.warning(
+            "authz.admin_forbidden",
+            extra={"event": "authz.admin_forbidden", "reason": "missing_user"},
+        )
         raise ForbiddenError("Missing authenticated user in scope.")
     user = connection.user
     if user.role != Role.ADMIN:
+        logger.warning(
+            "authz.admin_forbidden",
+            extra={
+                "event": "authz.admin_forbidden",
+                "user_id": str(user.id),
+                "role": str(user.role),
+            },
+        )
         raise ForbiddenError(
             f"User {user.id} with role '{user.role}' lacks required role '{Role.ADMIN}'."
         )

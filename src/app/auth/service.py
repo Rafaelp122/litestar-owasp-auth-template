@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from functools import lru_cache
 from typing import TYPE_CHECKING
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.config import Settings
+
+logger = logging.getLogger("app.auth.service")
 
 
 @lru_cache(maxsize=1)
@@ -66,6 +69,7 @@ async def register_user(
         window_seconds=settings.rate_limit_window_seconds,
     )
     normalized_email = normalize_email(email)
+    email_hash = hash_identifier(normalized_email)
     validate_password_policy(password)
     # Hash before DB insert so duplicate-email attempts match new-account CPU timing.
     pw_hash = await _hash_password(password)
@@ -76,10 +80,20 @@ async def register_user(
         role=Role.USER,
     )
     db.add(user)
+    is_duplicate = False
     try:
         await db.flush()
     except IntegrityError:
         await db.rollback()
+        is_duplicate = True
+    logger.info(
+        "auth.register.accepted",
+        extra={
+            "event": "auth.register.accepted",
+            "email_hash": email_hash,
+            "duplicate": is_duplicate,
+        },
+    )
 
 
 async def login_user(
@@ -114,6 +128,14 @@ async def login_user(
     lock_key = f"auth:lock:{email_hash}"
     lock_ttl = int(await valkey.ttl(lock_key))
     if lock_ttl > 0:
+        logger.warning(
+            "auth.login.locked",
+            extra={
+                "event": "auth.login.locked",
+                "email_hash": email_hash,
+                "retry_after": lock_ttl,
+            },
+        )
         msg = f"Account '{email_hash}' is temporarily locked for {lock_ttl}s."
         raise RateLimitError(
             msg,
@@ -123,6 +145,14 @@ async def login_user(
 
     if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
         # Reject oversized passwords before Argon2id to prevent CPU DoS.
+        logger.warning(
+            "auth.login.failed",
+            extra={
+                "event": "auth.login.failed",
+                "email_hash": email_hash,
+                "reason": "oversized_password",
+            },
+        )
         msg = f"Login password exceeded {MAX_PASSWORD_BYTES} bytes for account '{email_hash}'."
         raise AuthError(msg)
 
@@ -152,6 +182,15 @@ async def login_user(
         )
         if lockout.should_lock:
             await valkey.set(lock_key, b"1", ex=settings.lockout_duration_seconds)
+            logger.warning(
+                "auth.login.locked",
+                extra={
+                    "event": "auth.login.locked",
+                    "email_hash": email_hash,
+                    "failures": failures,
+                    "retry_after": lockout.retry_after,
+                },
+            )
             msg = (
                 f"Account '{email_hash}' locked after {failures} failed attempts "
                 f"(threshold={settings.lockout_threshold})."
@@ -161,16 +200,31 @@ async def login_user(
                 retry_after=lockout.retry_after,
                 public_detail="Too many failed login attempts. Try again later.",
             )
+        logger.warning(
+            "auth.login.failed",
+            extra={
+                "event": "auth.login.failed",
+                "email_hash": email_hash,
+            },
+        )
         msg = f"Invalid credentials for account '{email_hash}'."
         raise AuthError(msg)
 
     await valkey.delete(f"auth:fail:{email_hash}", lock_key)
-    await sessions.logout_session(session_store, raw_token=existing_session_token)
+    await sessions.logout_session(session_store, raw_token=existing_session_token, emit_log=False)
 
     raw_token = await sessions.create_session(
         session_store,
         user=user,
         ttl_seconds=settings.session_ttl_seconds,
+    )
+    logger.info(
+        "auth.login.succeeded",
+        extra={
+            "event": "auth.login.succeeded",
+            "user_id": str(user.id),
+            "email_hash": email_hash,
+        },
     )
     return user, raw_token
 
@@ -196,6 +250,10 @@ async def change_password(
     )
 
     if len(current_password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        logger.warning(
+            "auth.password_change.failed",
+            extra={"event": "auth.password_change.failed", "user_id": str(user.id)},
+        )
         raise AuthError(
             f"Current password exceeded {MAX_PASSWORD_BYTES} bytes for user {user.id}.",
             public_detail="Current password is incorrect.",
@@ -203,6 +261,10 @@ async def change_password(
 
     verified, _ = await _verify_and_update_password(current_password, user.password_hash)
     if not verified:
+        logger.warning(
+            "auth.password_change.failed",
+            extra={"event": "auth.password_change.failed", "user_id": str(user.id)},
+        )
         raise AuthError(
             f"Incorrect current password for user {user.id}.",
             public_detail="Current password is incorrect.",
@@ -213,12 +275,17 @@ async def change_password(
     user.session_version += 1
     await db.flush()
 
-    await sessions.logout_session(session_store, raw_token=current_token)
-    return await sessions.create_session(
+    await sessions.logout_session(session_store, raw_token=current_token, emit_log=False)
+    new_token = await sessions.create_session(
         session_store,
         user=user,
         ttl_seconds=settings.session_ttl_seconds,
     )
+    logger.info(
+        "auth.password_changed",
+        extra={"event": "auth.password_changed", "user_id": str(user.id)},
+    )
+    return new_token
 
 
 async def list_users(

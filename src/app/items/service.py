@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -12,6 +13,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _MAX_TITLE_CHARS = 200
+logger = logging.getLogger("app.items.service")
 
 
 async def create_item(db: AsyncSession, *, owner_id: UUID, title: str) -> Item:
@@ -55,6 +57,14 @@ async def get_item(db: AsyncSession, *, owner_id: UUID, item_id: UUID) -> Item:
     result = await db.execute(stmt)
     item = result.scalar_one_or_none()
     if item is None:
+        logger.warning(
+            "authz.idor_not_found",
+            extra={
+                "event": "authz.idor_not_found",
+                "owner_id": str(owner_id),
+                "item_id": str(item_id),
+            },
+        )
         raise NotFoundError(f"Item {item_id} not found for owner {owner_id}.")
     return item
 
