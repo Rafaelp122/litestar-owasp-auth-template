@@ -42,15 +42,6 @@ class MessageResponse(msgspec.Struct, kw_only=True):
     detail: str
 
 
-def _user_to_response(user: User) -> UserResponse:
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        role=user.role,
-        is_active=user.is_active,
-    )
-
-
 def _extract_client_ip(request: Request[Any, Any, State], settings: Settings) -> str:
     if settings.trust_proxy_headers:
         forwarded_for = request.headers.get("x-forwarded-for", "")
@@ -147,7 +138,7 @@ class AuthController(Controller):
             settings=settings,
         )
         return Response(
-            content=_user_to_response(user),
+            content=msgspec.convert(user, UserResponse, from_attributes=True),
             status_code=HTTP_200_OK,
             cookies=[_build_session_cookie(settings, raw_token)],
         )
@@ -222,7 +213,7 @@ class AuthController(Controller):
 
     @get("/me")
     async def me(self, current_user: NamedDependency[User]) -> UserResponse:
-        return _user_to_response(current_user)
+        return msgspec.convert(current_user, UserResponse, from_attributes=True)
 
 
 class AdminController(Controller):
@@ -237,4 +228,4 @@ class AdminController(Controller):
         offset: Annotated[int, Parameter(ge=0)] = 0,
     ) -> list[UserResponse]:
         users = await service.list_users(db_session, limit=limit, offset=offset)
-        return [_user_to_response(user) for user in users]
+        return [msgspec.convert(user, UserResponse, from_attributes=True) for user in users]

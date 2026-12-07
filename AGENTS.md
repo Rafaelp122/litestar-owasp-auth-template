@@ -9,7 +9,7 @@
 ## 2. Estrutura & Fronteiras (Scope S)
 - Slices planos em `src/app/auth/` (`models.py`, `domain.py`, `guards.py`, `sessions.py`, `service.py`, `routes.py`) e `src/app/items/` (`models.py`, `service.py`, `routes.py`), além de `config.py`, `errors.py`, `logging.py` e `main.py` (docs em `docs/auth.md` e `docs/items.md`).
 - Regras puras (zero I/O) em `domain.py`; funções `async def` em `service.py` (sem classes `*Service` stateless nem `composition.py`).
-- Baterias nativas do Litestar: `SQLAlchemyPlugin` (`advanced-alchemy`), `RedisStore` (Valkey), `CSRFConfig`, `ProblemDetailsPlugin` e `msgspec.Struct`.
+- Baterias nativas do Litestar: `SQLAlchemyPlugin` (`advanced-alchemy`), `RedisStore` (Valkey), `CSRFConfig`, `LoggingConfig`, `exception_handlers` e `msgspec.Struct`.
 
 ## 3. Regras Inegociáveis
 - Zero `RepositoryPort`, `UnitOfWork` Protocol, `InMemoryRepository` ou scripts AST customizados / `tach.toml`.

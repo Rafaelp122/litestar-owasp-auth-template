@@ -9,9 +9,10 @@ import uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from litestar.datastructures import MutableScopeHeaders
+from litestar.logging import LoggingConfig
 
 if TYPE_CHECKING:
     from litestar.types import ASGIApp, Message, Receive, Scope, Send
@@ -87,8 +88,15 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=_json_default, ensure_ascii=False)
 
 
-class _AppJsonStreamHandler(logging.StreamHandler[Any]):
-    """Marker StreamHandler subclass so configure_logging preserves pytest caplog handlers."""
+class _AppJsonStreamHandler(logging.StreamHandler[TextIO]):
+    """Stdout StreamHandler tracking active sys.stdout so dictConfig/capsys compose cleanly."""
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        super().__init__(stream or sys.stdout)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.stream = sys.stdout
+        super().emit(record)
 
 
 _BASE_RECORD_FACTORY = logging.getLogRecordFactory()
@@ -101,27 +109,61 @@ def _request_id_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
     return record
 
 
+def install_request_id_record_factory() -> None:
+    """Install the LogRecord factory once to enrich all log records with request_id."""
+    if logging.getLogRecordFactory() is not _request_id_record_factory:
+        logging.setLogRecordFactory(_request_id_record_factory)
+
+
+def build_logging_config(level: str = "INFO") -> LoggingConfig:
+    """Return Litestar LoggingConfig for structured JSON logs on the app logger."""
+    normalized = level.upper()
+    if not isinstance(getattr(logging, normalized, None), int):
+        normalized = "INFO"
+    install_request_id_record_factory()
+    return LoggingConfig(
+        configure_root_logger=False,
+        log_exceptions="never",
+        exception_logging_handler=None,
+        formatters={
+            "json": {
+                "()": "app.logging.JsonFormatter",
+            }
+        },
+        handlers={
+            "app_json": {
+                "class": "app.logging._AppJsonStreamHandler",
+                "formatter": "json",
+                "level": normalized,
+            }
+        },
+        loggers={
+            "app": {
+                "handlers": ["app_json"],
+                "level": normalized,
+                "propagate": True,
+            }
+        },
+    )
+
+
 def configure_logging(level: str = "INFO") -> None:
-    """Configure stdlib JSON logging without removing existing handlers such as pytest caplog."""
+    """Configure stdlib JSON logging on the app logger while preserving pytest caplog."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     if not isinstance(numeric_level, int):
         numeric_level = logging.INFO
 
-    if logging.getLogRecordFactory() is not _request_id_record_factory:
-        logging.setLogRecordFactory(_request_id_record_factory)
-
-    root_logger = logging.getLogger()
-    for existing in list(root_logger.handlers):
-        if isinstance(existing, _AppJsonStreamHandler):
-            root_logger.removeHandler(existing)
-
-    handler = _AppJsonStreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
-    handler.setLevel(numeric_level)
-    root_logger.addHandler(handler)
-    root_logger.setLevel(numeric_level)
+    install_request_id_record_factory()
 
     app_logger = logging.getLogger("app")
+    for existing in list(app_logger.handlers):
+        if isinstance(existing, _AppJsonStreamHandler):
+            app_logger.removeHandler(existing)
+
+    handler = _AppJsonStreamHandler()
+    handler.setFormatter(JsonFormatter())
+    handler.setLevel(numeric_level)
+    app_logger.addHandler(handler)
     app_logger.setLevel(numeric_level)
     app_logger.propagate = True
 

@@ -10,21 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import User
 from app.items import service
-from app.items.models import Item
 
 
 class CreateItemRequest(msgspec.Struct, forbid_unknown_fields=True):
-    title: str
+    title: Annotated[str, msgspec.Meta(min_length=1, max_length=200)]
 
 
 class ItemResponse(msgspec.Struct, kw_only=True):
     id: UUID
     owner_id: UUID
     title: str
-
-
-def _item_to_response(item: Item) -> ItemResponse:
-    return ItemResponse(id=item.id, owner_id=item.owner_id, title=item.title)
 
 
 class ItemController(Controller):
@@ -38,7 +33,7 @@ class ItemController(Controller):
         db_session: NamedDependency[AsyncSession],
     ) -> ItemResponse:
         item = await service.create_item(db_session, owner_id=current_user.id, title=data.title)
-        return _item_to_response(item)
+        return msgspec.convert(item, ItemResponse, from_attributes=True)
 
     @get("")
     async def list_own(
@@ -54,7 +49,7 @@ class ItemController(Controller):
             limit=limit,
             offset=offset,
         )
-        return [_item_to_response(item) for item in items]
+        return [msgspec.convert(item, ItemResponse, from_attributes=True) for item in items]
 
     @get("/{item_id:uuid}")
     async def retrieve(
@@ -64,7 +59,7 @@ class ItemController(Controller):
         db_session: NamedDependency[AsyncSession],
     ) -> ItemResponse:
         item = await service.get_item(db_session, owner_id=current_user.id, item_id=item_id)
-        return _item_to_response(item)
+        return msgspec.convert(item, ItemResponse, from_attributes=True)
 
     @delete("/{item_id:uuid}", status_code=HTTP_204_NO_CONTENT)
     async def remove(

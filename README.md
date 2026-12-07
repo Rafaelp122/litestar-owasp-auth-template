@@ -10,7 +10,7 @@ Este repositório nasceu para provar na prática que **segurança rigorosa não 
 
 Em vez de espalhar autenticação por dezenas de arquivos com `RepositoryPort`, `UnitOfWork` Protocol, `InMemoryRepository` fakes, fábricas `composition.py` ou scripts AST customizados, este template aplica os princípios da [`lean-python-architect`](https://github.com/Rafaelp122/lean-python-architect) (**Escopo S — App Enxuta**):
 
-* **Baterias nativas primeiro:** usa `SQLAlchemyPlugin` (`advanced-alchemy`), `RedisStore`, `CSRFConfig`, `ProblemDetailsPlugin`, `AbstractAuthenticationMiddleware` e `msgspec.Struct` diretamente do Litestar.
+* **Baterias nativas primeiro:** usa `SQLAlchemyPlugin` (`advanced-alchemy`), `RedisStore`, `CSRFConfig`, `LoggingConfig`, `exception_handlers` (RFC 7807), `AbstractAuthenticationMiddleware` e `msgspec.Struct` (`msgspec.convert`) diretamente do Litestar.
 * **Sem abstrações especulativas:** zero interfaces/ports sobre PostgreSQL ou Valkey; persistência e sessão são testadas contra **containers reais** com limpeza por teste.
 * **Separação por responsabilidade e chamador:** `auth/` mantém tudo plano em arquivos coesos — separando apenas `guards.py` (middleware/guards transversais usados pelo app) e `sessions.py` (estado efêmero no Valkey + rate limit) dos fluxos de credenciais (`service.py`) e rotas (`routes.py`).
 * **Governança mínima:** [AGENTS.md](AGENTS.md) com apenas 20 linhas + tooling padrão (`uv`, `ruff`, `basedpyright`, `pytest`).

@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import logging
 from http import HTTPStatus
+from typing import Any
 
+from litestar import Request, Response
 from litestar.exceptions import HTTPException, ValidationException
-from litestar.plugins.problem_details import (
-    ProblemDetailsConfig,
-    ProblemDetailsException,
-    ProblemDetailsPlugin,
-)
 from litestar.status_codes import (
     HTTP_400_BAD_REQUEST,
     HTTP_401_UNAUTHORIZED,
@@ -120,7 +117,31 @@ def _extract_safe_headers(headers: dict[str, str] | None) -> dict[str, str] | No
     return safe or None
 
 
-def domain_error_to_problem(exc: DomainError) -> ProblemDetailsException:
+def _problem_response(
+    *,
+    status_code: int,
+    problem_type: str,
+    title: str,
+    detail: str,
+    headers: dict[str, str] | None = None,
+) -> Response[dict[str, Any]]:
+    return Response(
+        content={
+            "type": problem_type,
+            "title": title,
+            "status": status_code,
+            "detail": detail,
+        },
+        status_code=status_code,
+        media_type="application/problem+json",
+        headers=headers,
+    )
+
+
+def domain_error_to_problem(
+    _request: Request[Any, Any, Any],
+    exc: DomainError,
+) -> Response[dict[str, Any]]:
     """Log internal context and translate DomainError into a sanitized RFC 7807 response."""
     log_fn = logger.error if exc.status_code >= HTTP_500_INTERNAL_SERVER_ERROR else logger.warning
     log_fn(
@@ -132,16 +153,19 @@ def domain_error_to_problem(exc: DomainError) -> ProblemDetailsException:
         },
     )
     headers = {"Retry-After": str(exc.retry_after)} if isinstance(exc, RateLimitError) else None
-    return ProblemDetailsException(
+    return _problem_response(
         status_code=exc.status_code,
-        type_=exc.problem_type,
+        problem_type=exc.problem_type,
         title=exc.title,
         detail=exc.public_detail,
         headers=headers,
     )
 
 
-def validation_exception_to_problem(exc: ValidationException) -> ProblemDetailsException:
+def validation_exception_to_problem(
+    _request: Request[Any, Any, Any],
+    exc: ValidationException,
+) -> Response[dict[str, Any]]:
     """Log validation internals at WARNING and return a sanitized RFC 7807 response."""
     logger.warning(
         "http.validation_error",
@@ -153,15 +177,18 @@ def validation_exception_to_problem(exc: ValidationException) -> ProblemDetailsE
             "validation_errors": exc.extra,
         },
     )
-    return ProblemDetailsException(
+    return _problem_response(
         status_code=exc.status_code,
-        type_="urn:problem:validation-error",
+        problem_type="urn:problem:validation-error",
         title=_safe_http_phrase(exc.status_code),
         detail="Request validation failed.",
     )
 
 
-def http_exception_to_problem(exc: HTTPException) -> ProblemDetailsException:
+def http_exception_to_problem(
+    _request: Request[Any, Any, Any],
+    exc: HTTPException,
+) -> Response[dict[str, Any]]:
     """Log HTTPException internals and return a sanitized RFC 7807 response."""
     is_server_error = exc.status_code >= HTTP_500_INTERNAL_SERVER_ERROR
     log_fn = logger.error if is_server_error else logger.warning
@@ -177,16 +204,19 @@ def http_exception_to_problem(exc: HTTPException) -> ProblemDetailsException:
     )
     phrase = _safe_http_phrase(exc.status_code)
     detail = "An unexpected error occurred." if is_server_error else phrase
-    return ProblemDetailsException(
+    return _problem_response(
         status_code=exc.status_code,
-        type_=f"urn:problem:http-{exc.status_code}",
+        problem_type=f"urn:problem:http-{exc.status_code}",
         title=phrase,
         detail=detail,
         headers=_extract_safe_headers(exc.headers),
     )
 
 
-def unhandled_exception_to_problem(exc: Exception) -> ProblemDetailsException:
+def unhandled_exception_to_problem(
+    _request: Request[Any, Any, Any],
+    exc: Exception,
+) -> Response[dict[str, Any]]:
     """Log full traceback internally and return a generic 500 RFC 7807 response."""
     logger.exception(
         "unhandled.exception",
@@ -197,30 +227,19 @@ def unhandled_exception_to_problem(exc: Exception) -> ProblemDetailsException:
             "status_code": HTTP_500_INTERNAL_SERVER_ERROR,
         },
     )
-    return ProblemDetailsException(
+    return _problem_response(
         status_code=HTTP_500_INTERNAL_SERVER_ERROR,
-        type_="urn:problem:internal-server-error",
+        problem_type="urn:problem:internal-server-error",
         title="Internal Server Error",
         detail="An unexpected error occurred.",
     )
 
 
-def build_problem_details_plugin() -> ProblemDetailsPlugin:
-    """Configure sanitized ProblemDetailsPlugin for domain, HTTP, validation, and 500 errors."""
-    return ProblemDetailsPlugin(
-        ProblemDetailsConfig(
-            enable_for_all_http_exceptions=False,
-            exception_to_problem_detail_map={
-                DomainError: domain_error_to_problem,
-                ValidationDomainError: domain_error_to_problem,
-                AuthError: domain_error_to_problem,
-                ForbiddenError: domain_error_to_problem,
-                NotFoundError: domain_error_to_problem,
-                ConflictError: domain_error_to_problem,
-                RateLimitError: domain_error_to_problem,
-                ValidationException: validation_exception_to_problem,
-                HTTPException: http_exception_to_problem,
-                Exception: unhandled_exception_to_problem,
-            },
-        )
-    )
+def build_exception_handlers() -> dict[Any, Any]:
+    """Build native Litestar exception_handlers returning sanitized RFC 7807 responses."""
+    return {
+        DomainError: domain_error_to_problem,
+        ValidationException: validation_exception_to_problem,
+        HTTPException: http_exception_to_problem,
+        Exception: unhandled_exception_to_problem,
+    }

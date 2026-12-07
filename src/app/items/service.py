@@ -22,7 +22,7 @@ async def create_item(db: AsyncSession, *, owner_id: UUID, title: str) -> Item:
     if not cleaned or len(cleaned) > _MAX_TITLE_CHARS:
         msg = (
             f"Item title length is {len(cleaned)} chars for input {title!r}; "
-            f"expected 1..{_MAX_TITLE_CHARS} characters."
+            f"expected 1..{_MAX_TITLE_CHARS} characters after stripping whitespace."
         )
         raise ValidationDomainError(msg, public_detail="Invalid item title.")
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 from litestar import Litestar, get
@@ -23,9 +22,9 @@ from app.auth.routes import (
     AuthController,
 )
 from app.config import Settings
-from app.errors import build_problem_details_plugin
+from app.errors import build_exception_handlers
 from app.items.routes import ItemController
-from app.logging import RequestLoggingMiddleware, configure_logging
+from app.logging import RequestLoggingMiddleware, build_logging_config
 
 
 async def _add_security_headers(message: Message, scope: Scope) -> None:
@@ -44,24 +43,9 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-def _create_valkey_client(url: str) -> Redis:
-    parsed = urlparse(url)
-    db_str = parsed.path.lstrip("/")
-    return Redis(
-        host=parsed.hostname or "localhost",
-        port=parsed.port or 6379,
-        db=int(db_str) if db_str else 0,
-        username=parsed.username,
-        password=parsed.password,
-        ssl=parsed.scheme in {"rediss", "valkeys"},
-        decode_responses=False,
-    )
-
-
 def create_app(settings: Settings | None = None) -> Litestar:
     """Create the configured Litestar application using native batteries."""
     active_settings = settings or Settings()
-    configure_logging()
     db_config = SQLAlchemyAsyncConfig(
         connection_string=active_settings.database_url,
         before_send_handler="autocommit",
@@ -69,7 +53,10 @@ def create_app(settings: Settings | None = None) -> Litestar:
 
     @asynccontextmanager
     async def app_lifespan(app: Litestar) -> AsyncGenerator[None]:
-        valkey = _create_valkey_client(active_settings.valkey_url)
+        valkey = Redis.from_url(  # pyright: ignore[reportUnknownMemberType]
+            active_settings.valkey_url,
+            decode_responses=False,
+        )
         app.state.valkey = valkey
         app.stores.register(
             "sessions",
@@ -97,25 +84,21 @@ def create_app(settings: Settings | None = None) -> Litestar:
         exclude=["^/api/v1/health$", "^/schema"],
     )
 
-    litestar_app = Litestar(
+    return Litestar(
         route_handlers=[health, AuthController, AdminController, ItemController],
         lifespan=[app_lifespan],
         csrf_config=csrf_config,
-        middleware=[auth_middleware],
+        middleware=[RequestLoggingMiddleware, auth_middleware],
         before_send=[_add_security_headers],
         dependencies={
             "current_user": Provide(provide_current_user),
             "settings": Provide(lambda: active_settings, sync_to_thread=False),
         },
-        plugins=[
-            SQLAlchemyPlugin(config=db_config),
-            build_problem_details_plugin(),
-        ],
+        exception_handlers=build_exception_handlers(),
+        plugins=[SQLAlchemyPlugin(config=db_config)],
+        logging_config=build_logging_config(),
         debug=False,
-        logging_config=None,
     )
-    litestar_app.asgi_handler = RequestLoggingMiddleware(litestar_app.asgi_handler)
-    return litestar_app
 
 
 app = create_app()
