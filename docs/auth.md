@@ -32,6 +32,15 @@ Slice responsável por identidade, autenticação OWASP, gerenciamento de sessõ
 - **Sessões Opacas:** `secrets.token_urlsafe(32)` no cookie; apenas o digest SHA-256 é persistido no Valkey (`auth:sess:<sha256>`). Rotação no login e revogação global via `session_version`.
 - **Rate Limit & Lockout:** Script Lua atômico no Valkey retornando `429` + header `Retry-After`.
 
+## Decisões, Ordem de Barreiras e Trade-offs
+
+| Operação | Ordem das Barreiras | Efeitos (PostgreSQL & Valkey) | Decisão & Trade-off |
+| :--- | :--- | :--- | :--- |
+| **`POST /register`** | Validação estrita (`12..128` UTF-8 bytes) → rate limit por IP → `Argon2id` → `INSERT` com captura de duplicidade. | Valkey incrementa janela `auth:rl:register:{client_ip}`. PostgreSQL insere `User` (`session_version=1`) apenas se email único. | Responder `202 Accepted` e executar `Argon2id` **antes** do `INSERT` elimina enumeração por status e timing; o custo de CPU em colisão é contido pelo rate limit de IP. |
+| **`POST /login`** | Rate limit por IP → rate limit `(IP + email_hash)` → lockout (`auth:lock:{email_hash}`) → lookup `User` → `Argon2id` (ou dummy hash) → limpeza de falhas / emissão de sessão. | PostgreSQL apenas lê `User` (ou atualiza `password_hash` no rehash). Valkey lê/incrementa `auth:rl:login:*`, `auth:fail:{email_hash}` / `auth:lock:{email_hash}`, ou cria sessão em `RedisStore` (`auth:sess:` + `<sha256>`). | Bloqueios em Valkey evitam writes de contenção no Postgres sob força bruta; sendo estado efêmero, um restart do Valkey limpa lockouts ativos (aceitável pois o rate limit reinicia rápido). |
+| **Autenticação de Sessão** | Cookie opaco → `RedisStore.get(sha256, renew_for=...)` → `SELECT` `User` por PK → `is_active` e `payload.session_version == user.session_version`. | Valkey renova TTL de forma deslizante (`renew_for`); Postgres lê `User` por PK sem locks. Sessão inválida ou com versão antiga é removida no ato. | Checar `session_version` contra o Postgres garante revogação global O(1) sem varrer chaves no Valkey, ao custo de 1 lookup leve por PK por requisição autenticada (preferível a JWT zumbi). |
+| **`POST /logout-all` & `/password`** | Sessão + CSRF → (em `/password`: rate limit `auth:rl:pwd:{user.id}:{client_ip}`, validação da senha atual, política da nova) → incremento `session_version` → revogação/rotação. | Postgres incrementa `User.session_version` (e atualiza `password_hash` em `/password`). Valkey apaga a sessão antiga (e cria nova em `/password`). | Usar `RedisStore` para sessões aproveita a bateria do Litestar; já o rate limit usa `redis.asyncio` + script Lua porque `Store` nativo não expõe `{count, ttl}` atômico em 1 round-trip. Rotacionar a sessão em `/password` mantém o dispositivo atual logado enquanto derruba demais sessões. |
+
 ## Logs Estruturados e Sanitização de Erros
 
 - **Eventos emitidos (`app.auth.*`):** `auth.register.accepted`, `auth.login.succeeded`, `auth.login.failed`, `auth.login.locked`, `auth.rate_limited`, `auth.logout`, `auth.logout_all`, `auth.password_changed`, `auth.password_change.failed`, `authz.admin_forbidden`.

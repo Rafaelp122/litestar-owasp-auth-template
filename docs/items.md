@@ -25,6 +25,11 @@ Slice de referência mínimo demonstrando isolamento estrito de recursos por tit
 - Quando um item não existe ou pertence a outro usuário, o serviço retorna uniformemente `404 Not Found` (`NotFoundError` com `public_detail="Resource not found."`), sem confirmar a existência de registros de terceiros.
 - Listagens aplicam limites explícitos no nível da assinatura (`Parameter(ge=1, le=100)` e `Parameter(ge=0)`).
 
+## Decisões e Trade-offs
+
+- **Filtro por titularidade na query vs verificação pós-fetch:** filtrar `owner_id` direto no `WHERE` reduz risco de regressão em futuros callers e evita vazamento de metadados; retornar `404` em vez de `403` impede enumeração de UUIDs entre contas, ficando o evento `authz.idor_not_found` nos logs para diferenciar erro de ataque.
+- **Paginação `limit`/`offset` limitada (`1..100`):** atende listagens iniciais sem estado de cursor e contém OWASP API4; se o volume por usuário crescer para dezenas de milhares de itens, o próximo passo é migrar para keyset pagination por `(created_at, id)` preservando os contratos de erro.
+
 ## Logs Estruturados e Erros
 
 - Tentativas de acesso ou remoção a itens inexistentes ou de outro `owner_id` emitem o evento `authz.idor_not_found` (`WARNING`) com `owner_id` e `item_id` no log JSON interno, correlacionados via `request_id`.
